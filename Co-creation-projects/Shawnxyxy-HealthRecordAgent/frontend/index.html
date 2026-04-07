@@ -5,7 +5,7 @@
     <title>HealthRecordAgent</title>
     <link rel="stylesheet" href="style.css">
     <style>
-        .container { max-width: 800px; margin: auto; padding: 20px; font-family: sans-serif; }
+        .container { max-width: 920px; margin: auto; padding: 20px; font-family: sans-serif; }
         h1 { text-align: center; margin-bottom: 30px; }
         .card { background: #f7f7f7; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
         textarea { width: 100%; height: 120px; padding: 10px; border-radius: 4px; border: 1px solid #ccc; resize: vertical; }
@@ -19,6 +19,12 @@
         #progressList { margin-top: 10px; padding-left: 20px; list-style: none; }
         #progressList li { margin-bottom: 5px; }
         .hidden { display: none; }
+        .diet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; align-items: end; }
+        .diet-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9em; }
+        .diet-grid input[type="number"], .diet-grid select { padding: 6px; border-radius: 4px; border: 1px solid #ccc; }
+        #dietResult { margin-top: 16px; padding: 12px; background: #fff; border-radius: 6px; border: 1px solid #ddd; }
+        #dietHistoryPre { max-height: 220px; overflow: auto; font-size: 12px; background: #fff; padding: 8px; border-radius: 4px; border: 1px solid #ddd; }
+        details.diet-trace { margin-top: 10px; font-size: 12px; }
     </style>
 </head>
 <body>
@@ -28,6 +34,13 @@
 
     <div class="card">
         <h2>📄 输入体检报告或上传 PDF</h2>
+
+        <p style="margin-bottom: 12px;">
+            <label for="userId"><strong>用户 ID</strong></label>
+            <input type="text" id="userId" placeholder="例如 mobile_13800000000 或 demo-alice"
+                   style="width: 100%; max-width: 420px; padding: 8px; border-radius: 4px; border: 1px solid #ccc; margin-left: 8px;" />
+            <span style="color:#666;font-size:0.9em;">（模拟登录用户，档案与后续饮食 Agent 共用）</span>
+        </p>
 
         <div class="flex-row">
             <!-- 左边：文字输入 -->
@@ -48,6 +61,72 @@
         <!-- 分析状态显示 -->
         <div id="analysis"> </div>
         <ul id="progressList" class="hidden"></ul>
+    </div>
+
+    <div class="card" id="dietCard">
+        <h2>🍱 饮食决策 Demo（Nutritionist / Coach / Habit + Tool + Reflect）</h2>
+        <p style="color:#666;font-size:0.9em;">与上方共用 <strong>用户 ID</strong>。推荐会读取你在 Reflect 里提交的历史原因。</p>
+
+        <div class="diet-grid" style="margin-top:12px;">
+            <label>今日已摄入蛋白 (g)
+                <input type="number" id="dietProteinToday" value="45" min="0" step="1" />
+            </label>
+            <label>今日目标蛋白 (g)
+                <input type="number" id="dietProteinTarget" value="130" min="0" step="1" />
+            </label>
+            <label>健康目标
+                <select id="dietGoal">
+                    <option value="muscle_gain">增肌</option>
+                    <option value="fat_loss">减脂</option>
+                    <option value="maintain">维持</option>
+                </select>
+            </label>
+            <label style="flex-direction:row;align-items:center;gap:8px;">
+                <input type="checkbox" id="dietEveningTraining" checked />
+                晚间力量训练
+            </label>
+        </div>
+        <label style="display:block;margin-top:12px;">口味 / 忌口
+            <input type="text" id="dietPrefs" style="width:100%;padding:8px;border-radius:4px;border:1px solid #ccc;" placeholder="例如：不太甜、少油炸" />
+        </label>
+        <label style="display:block;margin-top:8px;">补充说明
+            <textarea id="dietNotes" rows="2" style="width:100%;" placeholder="例如：只能便利店、训练后1小时内要吃上"></textarea>
+        </label>
+        <p style="margin-top:12px;">
+            <button type="button" onclick="recommendDiet()">🎯 生成饮食推荐</button>
+        </p>
+        <div id="dietStatus" style="font-weight:bold;margin-top:8px;"></div>
+        <div id="dietResult" class="hidden"></div>
+
+        <hr style="margin:20px 0;border:none;border-top:1px solid #ddd;" />
+        <h3>Reflect：是否执行上一单推荐</h3>
+        <p style="font-size:0.9em;color:#666;">提交后写入 SQLite；下次点「生成推荐」会在服务端提示词里带上这些记录。</p>
+        <label>diet_run_id（推荐返回的 run_id，可自动填充）
+            <input type="text" id="reflectRunId" style="width:100%;max-width:100%;padding:8px;border-radius:4px;border:1px solid #ccc;font-family:monospace;font-size:12px;" placeholder="先运行推荐或粘贴 run_id" />
+        </label>
+        <p style="margin-top:8px;">
+            <label style="margin-right:16px;"><input type="checkbox" id="reflectFollowed" /> 我按推荐执行了</label>
+        </p>
+        <div class="diet-grid" style="margin-top:8px;">
+            <label>原因类型
+                <select id="reflectReasonCode">
+                    <option value="">（可选）</option>
+                    <option value="executed_ok">已执行</option>
+                    <option value="cant_buy">买不到</option>
+                    <option value="too_late">太晚/闭店</option>
+                    <option value="dont_want">不想吃</option>
+                    <option value="other">其他</option>
+                </select>
+            </label>
+        </div>
+        <label style="display:block;margin-top:8px;">补充说明
+            <input type="text" id="reflectDetail" style="width:100%;padding:8px;border-radius:4px;border:1px solid #ccc;" placeholder="可选" />
+        </label>
+        <p style="margin-top:12px;">
+            <button type="button" onclick="submitDietReflect()">💾 提交 Reflect</button>
+            <button type="button" onclick="loadDietHistory()" style="margin-left:8px;background:#5a6268;">📋 刷新饮食/反馈历史</button>
+        </p>
+        <pre id="dietHistoryPre" class="hidden"></pre>
     </div>
 
     <!-- 分析结果 -->
