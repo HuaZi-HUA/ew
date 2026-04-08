@@ -1,3 +1,4 @@
+import asyncio
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Body, HTTPException
@@ -11,6 +12,7 @@ from memory.store import (
 )
 from service.diet_recommend_service import DietRecommendService, replay_diet_run
 from service.observability_views import build_diet_observability
+from rag.indexers import index_reflect_event
 
 router = APIRouter()
 
@@ -103,6 +105,7 @@ async def diet_reflect(body: DietReflectRequest):
         reason_code=rc,
         reason_detail=body.reason_detail,
     )
+    asyncio.create_task(asyncio.to_thread(index_reflect_event, rid))
     return {
         "ok": True,
         "reflect_id": rid,

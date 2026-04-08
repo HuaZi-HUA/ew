@@ -16,6 +16,8 @@ from pydantic import BaseModel, ValidationError
 
 from core.llm_adapter import get_llm_adapter
 from memory.store import format_reflect_memory_for_prompt, save_diet_run
+from rag.indexers import index_diet_run
+from rag.retriever import retrieve
 from service.diet_errors import DietErrorCode, diet_error_record
 from service.diet_schemas import (
     SCHEMA_VERSION,
@@ -278,6 +280,18 @@ class DietMultiAgentPipeline:
         reflect_mem = format_reflect_memory_for_prompt(user_id, limit=8)
         errors: List[Dict[str, Any]] = []
         pipeline_trace: List[Dict[str, Any]] = []
+        rag_result = await asyncio.to_thread(
+            retrieve,
+            user_id,
+            {
+                "scenario": "diet_recommendation",
+                "goal": context.get("goal"),
+                "free_notes": context.get("free_notes", ""),
+                "query": "训练后蛋白补齐与执行阻碍规避",
+            },
+        )
+        rag_summary = rag_result.get("summary", "（暂无召回记忆）")
+        pipeline_trace.append({"phase": "rag_retrieve", "debug": rag_result.get("debug", {})})
 
         tool_bundle, tool_trace = _prefetch_tools(user_id, context)
         pipeline_trace.append({"phase": "tool_prefetch", "tools": tool_trace})
@@ -300,6 +314,9 @@ class DietMultiAgentPipeline:
 
 Reflect 记忆（调整推荐策略）：
 {reflect_mem}
+
+历史记忆召回（RAG）：
+{rag_summary}
 
 Mock 营养表检索结果（供参考）：
 {json.dumps(tool_bundle.get("nutrition", {}), ensure_ascii=False, indent=2)}
@@ -366,6 +383,9 @@ Mock 营养表检索结果（供参考）：
 
 活动/睡眠摘要：
 {json.dumps(tool_bundle.get("activity", {}), ensure_ascii=False, indent=2)}
+
+历史记忆召回（RAG）：
+{rag_summary}
 """
         co, co_attempts = await _run_validated_stage(
             self.llm, "coach", c_prompt, CoachOutput, errors
@@ -415,6 +435,9 @@ Mock 营养表检索结果（供参考）：
 
 Reflect 记忆：
 {reflect_mem}
+
+历史记忆召回（RAG）：
+{rag_summary}
 
 营养师：
 {json.dumps(nu.model_dump(), ensure_ascii=False, indent=2)}
@@ -494,6 +517,8 @@ Coach：
             },
             "react_trace": pipeline_trace,
             "reflect_memory_used": reflect_mem,
+            "retrieved_memory": rag_summary,
+            "rag_debug": rag_result.get("debug", {}),
         }
 
         try:
@@ -507,6 +532,11 @@ Coach：
             )
         except Exception as e:
             logger.exception("diet_runs 落库失败: %s", e)
+        try:
+            # 最佳努力索引，不影响主流程
+            await asyncio.to_thread(index_diet_run, run_id)
+        except Exception as e:
+            logger.warning("diet run 向量索引失败（不影响返回）: %s", e)
 
         return output
         

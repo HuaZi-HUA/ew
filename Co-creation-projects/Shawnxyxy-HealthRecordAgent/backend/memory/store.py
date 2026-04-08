@@ -347,3 +347,133 @@ def list_diet_runs_for_user(user_id: str, limit: int = 30) -> List[Dict[str, Any
         )
         rows = cur.fetchall()
     return [dict(r) for r in rows]
+
+
+def get_diet_reflect(reflect_id: int) -> Optional[Dict[str, Any]]:
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            SELECT id, user_id, diet_run_id, followed, reason_code, reason_detail, created_at
+            FROM diet_reflect
+            WHERE id = ?
+            """,
+            (reflect_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["followed"] = bool(d["followed"])
+    return d
+
+
+def list_all_user_ids(limit: int = 5000) -> List[str]:
+    limit = max(1, min(limit, 20000))
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            SELECT user_id
+            FROM users
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        rows = cur.fetchall()
+    return [r["user_id"] for r in rows]
+
+
+def list_user_memory_chunks_sql(user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    """
+    SQL 回退检索：按时间抓取用户近期文本记忆。
+    """
+    limit = max(1, min(limit, 500))
+    out: List[Dict[str, Any]] = []
+    with _connect() as conn:
+        r1 = conn.execute(
+            """
+            SELECT task_id, created_at, summary_text
+            FROM report_runs
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+        for r in r1:
+            txt = (r["summary_text"] or "").strip()
+            if not txt:
+                continue
+            out.append(
+                {
+                    "chunk_id": f"report:{r['task_id']}",
+                    "user_id": user_id,
+                    "source_type": "report_summary",
+                    "source_id": r["task_id"],
+                    "created_at": r["created_at"],
+                    "text": txt[:8000],
+                }
+            )
+
+        r2 = conn.execute(
+            """
+            SELECT run_id, created_at, output_json
+            FROM diet_runs
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+        for r in r2:
+            txt = ""
+            try:
+                obj = json.loads(r["output_json"] or "{}")
+                mp = obj.get("meal_plan") or {}
+                items = mp.get("items") or []
+                hints = (obj.get("habit_extras") or {}).get("execution_hints", [])
+                txt = "；".join(
+                    [f"{it.get('name')} {it.get('portion')} {it.get('why','')}" for it in items if isinstance(it, dict)]
+                )
+                if hints:
+                    txt += "\n执行提示：" + "；".join([str(h) for h in hints])
+            except Exception:
+                txt = str(r["output_json"] or "")
+            txt = txt.strip()
+            if not txt:
+                continue
+            out.append(
+                {
+                    "chunk_id": f"diet:{r['run_id']}",
+                    "user_id": user_id,
+                    "source_type": "diet_plan",
+                    "source_id": r["run_id"],
+                    "created_at": r["created_at"],
+                    "text": txt[:8000],
+                }
+            )
+
+        r3 = conn.execute(
+            """
+            SELECT id, created_at, followed, reason_code, reason_detail
+            FROM diet_reflect
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+        for r in r3:
+            txt = f"执行={bool(r['followed'])} 原因={r['reason_code'] or '-'} 说明={r['reason_detail'] or ''}".strip()
+            out.append(
+                {
+                    "chunk_id": f"reflect:{r['id']}",
+                    "user_id": user_id,
+                    "source_type": "diet_reflect",
+                    "source_id": str(r["id"]),
+                    "created_at": r["created_at"],
+                    "text": txt[:8000],
+                }
+            )
+    out.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return out[:limit]

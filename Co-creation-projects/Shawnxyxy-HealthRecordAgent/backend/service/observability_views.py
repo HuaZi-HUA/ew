@@ -51,6 +51,7 @@ def build_diet_observability(row: Dict[str, Any]) -> Dict[str, Any]:
         "pipeline_mode": out.get("pipeline_mode"),
         "degraded": out.get("degraded"),
         "errors": out.get("errors") or [],
+        "rag_debug": out.get("rag_debug") or {},
         "trace_timeline": timeline,
         "input_snapshot": row.get("input"),
         "meal_plan_item_count": len(items),

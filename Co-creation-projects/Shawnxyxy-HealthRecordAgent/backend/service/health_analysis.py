@@ -15,6 +15,8 @@ from agents.advice import AdviceAgent
 from agents.report import ReportAgent
 from agents.base import create_task, update_agent_state, complete_task
 from memory.store import save_completed_report_run
+from rag.indexers import index_report_run
+from rag.retriever import retrieve
 
 logger = logging.getLogger(__name__)
 
@@ -75,10 +77,22 @@ class HealthAnalysisService:
         })
         update_agent_state(self.task_id, "RiskAssessmentAgent", "completed", partial_report={"risk_assessment": risk_result})
 
+        rag_result = await asyncio.to_thread(
+            retrieve,
+            user_id,
+            {
+                "scenario": "health_report_analysis",
+                "risk_focus": str(risk_result.get("overall_risk_level", "")),
+                "query": "历史体检变化与执行反馈",
+            },
+        )
+        retrieved_memory = rag_result.get("summary", "（暂无召回记忆）")
+
         # 4. 健康建议生成
         update_agent_state(self.task_id, "AdviceAgent", "running")
         advice_result = await self.advice_agent.run({
-            "risk_assessment": risk_result
+            "risk_assessment": risk_result,
+            "retrieved_memory": retrieved_memory,
         })
         update_agent_state(self.task_id, "AdviceAgent", "completed", partial_report={"advice": advice_result})
 
@@ -88,7 +102,8 @@ class HealthAnalysisService:
         final_report = await self.report_agent.run({
             "indicators": indicator_result,
             "risk_assessment": risk_result,
-            "advice": advice_result
+            "advice": advice_result,
+            "retrieved_memory": retrieved_memory,
         })
         update_agent_state(self.task_id, "ReportAgent", "completed")
         complete_task(self.task_id, final_report)
@@ -104,6 +119,10 @@ class HealthAnalysisService:
             )
         except Exception as e:
             logger.exception("写入 SQLite 履历失败（分析结果仍有效）: %s", e)
+        try:
+            await asyncio.to_thread(index_report_run, self.task_id)
+        except Exception as e:
+            logger.warning("report run 向量索引失败（不影响返回）: %s", e)
 
         return self.task_id
 
