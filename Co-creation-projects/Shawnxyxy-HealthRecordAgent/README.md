@@ -6,6 +6,24 @@
 
 ---
 
+## 界面概览
+
+截图位于 **`frontend/screenshots/`**，更新时替换同名文件即可。
+
+**档案与报告**（`report.png`）
+
+![档案与报告](frontend/screenshots/report.png)
+
+**饮食推荐**（`diet.png`）
+
+![饮食推荐](frontend/screenshots/diet.png)
+
+**执行反馈 Reflect**（`reflect.png`）
+
+![执行反馈 Reflect](frontend/screenshots/reflect.png)
+
+---
+
 ## 功能概览
 
 | 模块 | 说明 |
@@ -14,7 +32,7 @@
 | **饮食助手** | 自然语言 **今日饮食日志** → LLM 解析与营养汇总 → 营养师 / 教练 / 习惯 多阶段结构化输出；结合历史记忆与 Reflect 反馈 |
 | **长期记忆** | SQLite 存运行记录与反馈；可选 Milvus 向量索引 + Hybrid 检索（失败回退 SQL 列表） |
 | **可观测** | `pipeline_trace`、`errors` / `degraded`、`rag_debug`；报告/饮食 run 的 observability 接口与饮食 **replay** |
-| **前端** | 静态页 + Tab（档案分析 \| 饮食助手 \| 历史）；类 Apple Health 信息层级；**开发者模式**控制技术细节展示 |
+| **前端** | 静态页 + Tab（档案分析 \| 饮食助手 \| 历史）；类 Apple Health 信息层级；**开发者模式**控制技术细节展示；饮食 **Reflect** 反馈闭环 |
 
 ---
 
@@ -23,6 +41,7 @@
 - **编排**：健康分析为 **Plan-and-Execute** 风格（`PlannerAgent` 后多 Specialist 串行）；饮食为 **多阶段流水线**（食物解析 → 营养师 → 教练 → 习惯），各阶段 **Pydantic** 校验与失败降级。
 - **工具**：饮食场景内 **Tool Use**（如营养查询、活动/睡眠摘要 Mock，可替换真实数据源）。
 - **LLM**：通过 `hello_agents.HelloAgentsLLM` 调用兼容 OpenAI 的 API；Agent 基类与业务流水线在本仓库 `backend/agents`、`backend/service` 中实现。
+- **记忆与 RAG**：历史报告、饮食与反馈等落在 **SQLite**；需要语义召回时，对记忆做 **向量索引（Milvus）**，按用户与场景检索相关片段并注入 Agent。Milvus 未开或不可用时 **自动回退** 为基于 SQL 的近期记忆列表。
 
 ---
 
@@ -40,7 +59,9 @@ HealthRecordAgent/
 │   ├── memory/              # SQLite 存取
 │   ├── rag/                 # 嵌入、Milvus、统一 retrieve
 │   └── tools/               # 饮食相关工具
-└── frontend/                # index.html + app.js + style.css
+└── frontend/
+    ├── index.html, app.js, style.css
+    └── screenshots/         # README 界面截图（见「界面概览」）
 ```
 
 ---
