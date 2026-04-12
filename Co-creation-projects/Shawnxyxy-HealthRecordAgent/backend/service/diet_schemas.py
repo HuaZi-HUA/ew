@@ -12,6 +12,36 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 SCHEMA_VERSION = "2"
 
 
+class FoodItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    meal_time: str = Field(default="", max_length=40)
+    food_name: str = Field(min_length=1, max_length=120)
+    portion_text: str = Field(min_length=1, max_length=120)
+    confidence: float = Field(default=0.7, ge=0, le=1)
+
+
+class NutritionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    protein_g: float = Field(default=0, ge=0, le=800)
+    carb_g: float = Field(default=0, ge=0, le=1200)
+    fat_g: float = Field(default=0, ge=0, le=800)
+    fiber_g: float = Field(default=0, ge=0, le=300)
+    sodium_mg: float = Field(default=0, ge=0, le=20000)
+    calories_kcal: float = Field(default=0, ge=0, le=12000)
+
+
+class FoodParseOutput(BaseModel):
+    """饮食日志解析：由 LLM 从自由文本抽取食物条目并估算营养。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: List[FoodItem] = Field(default_factory=list, max_length=40)
+    nutrition_summary: NutritionSummary = Field(default_factory=NutritionSummary)
+    parse_notes: str = Field(default="", max_length=1200)
+
+
 class MealPlanItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

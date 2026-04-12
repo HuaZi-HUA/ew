@@ -18,7 +18,14 @@ from rag.milvus_store import search
 def _build_query_text(query_context: Dict[str, Any]) -> str:
     if not query_context:
         return "健康记忆检索"
-    keys = ["goal", "query", "scenario", "risk_focus", "free_notes"]
+    keys = [
+        "goal",
+        "query",
+        "scenario",
+        "risk_focus",
+        "free_notes",
+        "today_food_log_text",
+    ]
     pieces: List[str] = []
     for k in keys:
         if k in query_context and query_context[k]:

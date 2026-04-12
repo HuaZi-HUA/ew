@@ -18,10 +18,8 @@ router = APIRouter()
 
 
 class DietContext(BaseModel):
-    protein_intake_today_g: float = Field(..., ge=0, description="今日已摄入蛋白约值(g)")
-    target_protein_g: float = Field(..., ge=0, description="今日目标蛋白(g)")
-    evening_strength_training: bool = Field(
-        default=False, description="晚间是否安排力量训练"
+    today_food_log_text: str = Field(
+        ..., min_length=4, max_length=8000, description="今天吃了什么（自由文本）"
     )
     goal: Literal["muscle_gain", "fat_loss", "maintain"] = Field(
         default="muscle_gain", description="健康目标"
@@ -30,7 +28,7 @@ class DietContext(BaseModel):
         default_factory=lambda: ["convenience_store", "delivery"],
         description="可购买渠道标签",
     )
-    preferences: str = Field(default="", max_length=2000, description="口味/忌口等")
+    activity_context: str = Field(default="", max_length=2000, description="运动/睡眠等上下文")
     free_notes: str = Field(
         default="", max_length=2000, description="额外说明（如只有便利店）"
     )

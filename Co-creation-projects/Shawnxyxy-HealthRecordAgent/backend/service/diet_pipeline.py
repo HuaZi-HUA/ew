@@ -22,10 +22,12 @@ from service.diet_errors import DietErrorCode, diet_error_record
 from service.diet_schemas import (
     SCHEMA_VERSION,
     CoachOutput,
+    FoodParseOutput,
     HabitOutput,
     MealPlan,
     MealPlanItem,
     NutritionistOutput,
+    NutritionSummary,
 )
 from tools.diet_tools import dispatch_tool
 
@@ -55,20 +57,50 @@ def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _fallback_nutritionist(context: Dict[str, Any]) -> NutritionistOutput:
-    tgt = float(context.get("target_protein_g") or 0)
-    cur = float(context.get("protein_intake_today_g") or 0)
+def _goal_target_protein(context: Dict[str, Any]) -> float:
+    goal = str(context.get("goal") or "maintain")
+    if goal == "muscle_gain":
+        return 130.0
+    if goal == "fat_loss":
+        return 95.0
+    return 105.0
+
+
+def _fallback_food_parse(context: Dict[str, Any]) -> FoodParseOutput:
+    raw = str(context.get("today_food_log_text") or "")
+    pieces = [p.strip(" ，。;；\n\t") for p in re.split(r"[，,;；。]\s*", raw) if p.strip()]
+    items = []
+    for p in pieces[:10]:
+        items.append(
+            {
+                "meal_time": "",
+                "food_name": p[:40],
+                "portion_text": "未明确",
+                "confidence": 0.45,
+            }
+        )
+    return FoodParseOutput(
+        items=items,
+        nutrition_summary=NutritionSummary(),
+        parse_notes="（降级）食物解析阶段失败，已按日志片段做粗略拆分；营养值未估算。",
+    )
+
+
+def _fallback_nutritionist(context: Dict[str, Any], nutrition_summary: NutritionSummary) -> NutritionistOutput:
+    tgt = _goal_target_protein(context)
+    cur = float(nutrition_summary.protein_g or 0)
     gap = max(0.0, tgt - cur)
     return NutritionistOutput(
         protein_gap_g=gap,
-        rationale="（降级）根据目标与已摄入直接估算蛋白缺口；LLM 阶段未通过校验或超时。",
+        rationale="（降级）根据目标与日志解析结果估算蛋白缺口；LLM 阶段未通过校验或超时。",
         suggested_lookup_queries=["鸡蛋,希腊酸奶,牛奶,豆浆,即食鸡胸肉"],
         candidate_focus=["便利店高蛋白", "训练后补充"],
     )
 
 
 def _fallback_coach(context: Dict[str, Any]) -> CoachOutput:
-    train = bool(context.get("evening_strength_training"))
+    activity_text = str(context.get("activity_context") or "")
+    train = any(k in activity_text for k in ["训练", "力量", "健身", "workout", "training"])
     return CoachOutput(
         training_recovery_note="（降级）晚间安排力量训练时需优先补充蛋白与适量碳水；具体强度以当日体感为准。"
         if train
@@ -81,9 +113,11 @@ def _fallback_coach(context: Dict[str, Any]) -> CoachOutput:
     )
 
 
-def _fallback_habit(context: Dict[str, Any], reflect_mem: str) -> HabitOutput:
-    tgt = float(context.get("target_protein_g") or 0)
-    cur = float(context.get("protein_intake_today_g") or 0)
+def _fallback_habit(
+    context: Dict[str, Any], reflect_mem: str, nutrition_summary: NutritionSummary
+) -> HabitOutput:
+    tgt = _goal_target_protein(context)
+    cur = float(nutrition_summary.protein_g or 0)
     gap = max(25.0, min(80.0, max(0.0, tgt - cur)))
     return HabitOutput(
         reflect_alignment="（降级）未能生成完整习惯层输出；已忽略部分 Reflect 细节，仅做安全兜底推荐。"
@@ -287,6 +321,7 @@ class DietMultiAgentPipeline:
                 "scenario": "diet_recommendation",
                 "goal": context.get("goal"),
                 "free_notes": context.get("free_notes", ""),
+                "today_food_log_text": str(context.get("today_food_log_text") or "")[:600],
                 "query": "训练后蛋白补齐与执行阻碍规避",
             },
         )
@@ -297,6 +332,62 @@ class DietMultiAgentPipeline:
         pipeline_trace.append({"phase": "tool_prefetch", "tools": tool_trace})
 
         degraded = False
+
+        # ----- Food Parse (LLM) -----
+        fp_prompt = f"""你是食物日志解析 Agent。请把用户自然语言饮食记录解析为 JSON。只输出一个 JSON 对象，不要 Markdown。
+
+结构：
+{{
+  "items": [
+    {{
+      "meal_time": string,      // breakfast/lunch/dinner/snack 或空字符串
+      "food_name": string,
+      "portion_text": string,
+      "confidence": number      // 0~1
+    }}
+  ],
+  "nutrition_summary": {{
+    "protein_g": number,
+    "carb_g": number,
+    "fat_g": number,
+    "fiber_g": number,
+    "sodium_mg": number,
+    "calories_kcal": number
+  }},
+  "parse_notes": string
+}}
+
+要求：
+- 从 today_food_log_text 中尽可能提取食物与份量；没有明确份量可写“未明确”。
+- nutrition_summary 给出粗略估计值；无法判断可填 0。
+- 字段齐全且类型正确。
+
+用户场景：
+{json.dumps(context, ensure_ascii=False, indent=2)}
+"""
+        fp, fp_attempts = await _run_validated_stage(
+            self.llm, "food_parse", fp_prompt, FoodParseOutput, errors
+        )
+        fp_fb = False
+        if fp is None:
+            fp = _fallback_food_parse(context)
+            fp_fb = True
+            degraded = True
+            errors.append(
+                diet_error_record(
+                    "food_parse",
+                    DietErrorCode.DEGRADED_FALLBACK,
+                    "食物解析阶段失败，已使用规则降级输出",
+                )
+            )
+        pipeline_trace.append(
+            {
+                "phase": "food_parse",
+                "fallback_used": fp_fb,
+                "attempts": fp_attempts,
+                "output": fp.model_dump(),
+            }
+        )
 
         # ----- Nutritionist -----
         n_prompt = f"""你是 **Nutritionist（营养师）Agent**。只输出 **一个 JSON**，不要其它文字。
@@ -312,6 +403,9 @@ class DietMultiAgentPipeline:
 用户场景：
 {json.dumps(context, ensure_ascii=False, indent=2)}
 
+食物解析结果（LLM）：
+{json.dumps(fp.model_dump(), ensure_ascii=False, indent=2)}
+
 Reflect 记忆（调整推荐策略）：
 {reflect_mem}
 
@@ -326,7 +420,7 @@ Mock 营养表检索结果（供参考）：
         )
         nu_fb = False
         if nu is None:
-            nu = _fallback_nutritionist(context)
+            nu = _fallback_nutritionist(context, fp.nutrition_summary)
             nu_fb = True
             degraded = True
             errors.append(
@@ -377,6 +471,9 @@ Mock 营养表检索结果（供参考）：
 
 用户场景：
 {json.dumps(context, ensure_ascii=False, indent=2)}
+
+食物解析（营养汇总）：
+{json.dumps(fp.nutrition_summary.model_dump(), ensure_ascii=False, indent=2)}
 
 营养师结论：
 {json.dumps(nu.model_dump(), ensure_ascii=False, indent=2)}
@@ -433,6 +530,9 @@ Mock 营养表检索结果（供参考）：
 用户场景：
 {json.dumps(context, ensure_ascii=False, indent=2)}
 
+食物解析结果：
+{json.dumps(fp.model_dump(), ensure_ascii=False, indent=2)}
+
 Reflect 记忆：
 {reflect_mem}
 
@@ -453,7 +553,7 @@ Coach：
         )
         ha_fb = False
         if ha is None:
-            ha = _fallback_habit(context, reflect_mem)
+            ha = _fallback_habit(context, reflect_mem, fp.nutrition_summary)
             ha_fb = True
             degraded = True
             errors.append(
@@ -477,11 +577,17 @@ Coach：
         planning = {
             "reasoning": nu.rationale,
             "plan_steps": [
+                "FoodParse：从饮食日志抽取食物与份量并估算营养",
                 f"Nutritionist：缺口约 {nu.protein_gap_g:.1f}g 蛋白",
                 "Coach：训练/进食窗口与恢复约束",
                 "Habit：对齐 Reflect 的可执行菜单",
             ],
-            "agent_pipeline": ["NutritionistAgent", "CoachAgent", "HabitAgent"],
+            "agent_pipeline": [
+                "FoodParseAgent",
+                "NutritionistAgent",
+                "CoachAgent",
+                "HabitAgent",
+            ],
         }
 
         output: Dict[str, Any] = {
@@ -511,6 +617,8 @@ Coach：
                 },
             },
             "meal_plan": meal_plan,
+            "food_parse": fp.model_dump(),
+            "nutrition_summary": fp.nutrition_summary.model_dump(),
             "habit_extras": {
                 "reflect_alignment": ha.reflect_alignment,
                 "execution_hints": ha.execution_hints,
