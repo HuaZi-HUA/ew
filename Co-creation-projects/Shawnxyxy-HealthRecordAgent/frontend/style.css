@@ -62,10 +62,12 @@ body {
 }
 
 .app-subtitle {
-    margin: 6px 0 0;
-    font-size: 15px;
+    margin: 4px 0 0;
+    font-size: 13px;
     font-weight: 400;
-    color: var(--label-secondary);
+    line-height: 1.35;
+    letter-spacing: 0.02em;
+    color: var(--label-tertiary);
 }
 
 /* —— 用户条 —— */
